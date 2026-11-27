@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Vehicle Speed - Cellphone Cam</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.2/dist/coco-ssd.min.js"></script>
+<style>
+  body { margin:0; background:black; color:white; font-family:Arial; text-align:center; }
+  #wrap { position:relative; width:100%; max-width:640px; margin:auto; }
+  video, canvas { width:100%; display:block; }
+  canvas { position:absolute; top:0; left:0; }
+  #controls { padding:10px; }
+  input { width:80px; padding:5px; }
+  button { padding:10px 20px; background:#00ff88; border:none; font-weight:bold; border-radius:8px; }
+  #status { color:#00ff88; margin:10px; }
+</style>
+</head>
+<body>
+<h3>🚗 Cellphone Speed Detector</h3>
+<div id="status">Loading AI... wait lang pre</div>
+
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+
+<div id="controls">
+  <p>Calibration: Ilang meters yung lapad ng nakikita mo?<br>
+  Halimbawa, poste to poste = <input type="number" id="realWidth" value="15"> meters</p>
+  <button onclick="startCam()">START CAMERA</button>
+  <p style="font-size:12px; color:#aaa;">Tip: I-landscape mo phone mo at i-tripod. Mas accurate pag hindi gumagalaw.</p>
+</div>
+
+<script>
+let model = null;
+let video = document.getElementById('video');
+let canvas = document.getElementById('canvas');
+let ctx = canvas.getContext('2d');
+let tracks = {}; // id -> {lastX, lastTime, kph, label}
+let nextId = 0;
+
+async function loadModel(){
+  document.getElementById('status').innerText = "Loading AI...";
+  model = await cocoSsd.load();
+  document.getElementById('status').innerText = "AI Ready! Pindutin START CAMERA";
+}
+loadModel();
+
+async function startCam(){
+  try{
+    let stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: 640, height: 480 },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    document.getElementById('status').innerText = "Detecting... Itutok mo sa kalsada";
+    detectLoop();
+  }catch(e){
+    alert("Ayaw mag-open ng camera. Sa Chrome mo buksan at Allow mo pre. " + e);
+  }
+}
+
+function getKph(track, newX){
+  let now = Date.now();
+  let dt = (now - track.lastTime) / 1000; // seconds
+  if(dt <= 0) return track.kph;
+  let pixelMove = Math.abs(newX - track.lastX);
+  let realWidth = parseFloat(document.getElementById('realWidth').value) || 15;
+  let metersPerPixel = realWidth / canvas.width;
+  let meters = pixelMove * metersPerPixel;
+  let mps = meters / dt;
+  let kph = mps * 3.6;
+  // smoothing para hindi talon-talon
+  return (track.kph * 0.7 + kph * 0.3);
+}
+
+async function detectLoop(){
+  if(!model) return;
+  let predictions = await model.detect(video);
+
+  ctx.clearRect(0,0,canvas.width, canvas.height);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+  // Guhit ng calibration line sa gitna
+  ctx.strokeStyle = "yellow";
+  ctx.setLineDash([5,5]);
+  ctx.beginPath();
+  ctx.moveTo(0, canvas.height/2);
+  ctx.lineTo(canvas.width, canvas.height/2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  predictions.forEach(pred => {
+    if(!['car','bus','truck','motorcycle','person'].includes(pred.class)) return;
+    if(pred.score < 0.5) return;
+
+    let [x,y,w,h] = pred.bbox;
+    let cx = x + w/2;
+
+    // Simple tracking: hanapin pinakamalapit na track
+    let bestId = null;
+    let bestDist = 100;
+    for(let id in tracks){
+      let d = Math.abs(tracks[id].lastX - cx);
+      if(d < bestDist){ bestDist = d; bestId = id; }
+    }
+    if(bestId === null){
+      bestId = nextId++;
+      tracks[bestId] = { lastX: cx, lastTime: Date.now(), kph: 0, label: pred.class };
+    } else {
+      let kph = getKph(tracks[bestId], cx);
+      // filter: wag sobrang taas, baka mali
+      if(kph < 200) tracks[bestId].kph = kph;
+      tracks[bestId].lastX = cx;
+      tracks[bestId].lastTime = Date.now();
+      tracks[bestId].label = pred.class;
+    }
+
+    let kph = Math.round(tracks[bestId].kph);
+    let isOver = kph > 60;
+    ctx.strokeStyle = isOver ? "orange" : "#00ff88";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.fillStyle = isOver ? "orange" : "#00ff88";
+    ctx.fillRect(x, y-28, w, 28);
+    ctx.fillStyle = "black";
+    ctx.font = "bold 16px Arial";
+    ctx.fillText(`${pred.class} ${kph} km/h`, x+5, y-8);
+  });
+
+  requestAnimationFrame(detectLoop);
+}
+</script>
+</body>
+</html>
