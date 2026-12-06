@@ -8,19 +8,25 @@
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.2/dist/coco-ssd.min.js"></script>
 <style>
   body { margin:0; background:black; color:white; font-family:Arial; text-align:center; }
-  #wrap { position:relative; width:100%; max-width:640px; margin:auto; }
+  #wrap { position:relative; width:100%; max-width:640px; margin:auto; background:#111; }
   video, canvas { width:100%; display:block; }
   canvas { position:absolute; top:0; left:0; }
+  /* PAMPALINAW SA GABI */
+  #video { filter: brightness(1.5) contrast(1.25) saturate(1.1); }
   #controls { padding:10px; }
-  input { width:80px; padding:5px; }
-  button { padding:10px 20px; background:#00ff88; border:none; font-weight:bold; border-radius:8px; }
-  #status { color:#00ff88; margin:10px; }
+  input { width:80px; padding:8px; font-size:16px; text-align:center; }
+  button { padding:12px 20px; background:#00ff88; border:none; font-weight:bold; border-radius:8px; margin:5px; font-size:14px; }
+  button.night { background:#ffcc00; }
+  button.torch { background:#ffffff; }
+  #status { color:#00ff88; margin:10px; font-weight:bold; }
+  #speedBig { font-size:42px; font-weight:bold; color:#00ff88; margin:5px; }
+  .over { color:orange !important; }
 </style>
 </head>
 <body>
 <h3>🚗 Cellphone Speed Detector</h3>
 <div id="status">Loading... wait lang pre</div>
-
+<div id="speedBig">-- km/h</div>
 <div id="wrap">
   <video id="video" autoplay playsinline muted></video>
   <canvas id="canvas"></canvas>
@@ -28,9 +34,12 @@
 
 <div id="controls">
   <p>Calibration: Ilang meters yung lapad ng nakikita mo?<br>
-  Halimbawa, poste to poste = <input type="number" id="realWidth" value="15"> meters</p>
-  <button onclick="startCam()">START CAMERA</button>
-  <p style="font-size:12px; color:#aaa;">Tip: I-landscape mo phone mo at i-tripod. Mas accurate pag hindi gumagalaw.</p>
+  Halimbawa, poste to poste = <input type="number" id="realWidth" value="8"> meters</p>
+  <p style="font-size:12px; color:#aaa;">Sa gabi, gawin mong 8 meters lang. Mas malinaw kaysa 15.</p>
+  <button onclick="startCam()">START CAMERA</button><br>
+  <button class="night" onclick="toggleNight()">🌙 NIGHT MODE ON/OFF</button>
+  <button class="torch" onclick="toggleTorch()">🔦 FLASHLIGHT</button>
+  <p style="font-size:12px; color:#aaa;">Tip: I-landscape mo phone mo at ipatong sa barrier. Wag hawakan, nanginginig.</p>
 </div>
 
 <script>
@@ -38,8 +47,11 @@ let model = null;
 let video = document.getElementById('video');
 let canvas = document.getElementById('canvas');
 let ctx = canvas.getContext('2d');
-let tracks = {}; // id -> {lastX, lastTime, kph, label}
+let tracks = {};
 let nextId = 0;
+let nightMode = true;
+let torchOn = false;
+let currentTrack = null;
 
 async function loadModel(){
   document.getElementById('status').innerText = "Loading AI...";
@@ -51,7 +63,11 @@ loadModel();
 async function startCam(){
   try{
     let stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "environment", width: 640, height: 480 },
+      video: {
+        facingMode: "environment",
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      },
       audio: false
     });
     video.srcObject = stream;
@@ -65,30 +81,50 @@ async function startCam(){
   }
 }
 
+function toggleNight(){
+  nightMode = !nightMode;
+  if(nightMode){
+    video.style.filter = "brightness(1.5) contrast(1.25) saturate(1.1)";
+    document.getElementById('status').innerText = "Night Mode: ON - Pampaliwanag";
+  } else {
+    video.style.filter = "none";
+    document.getElementById('status').innerText = "Night Mode: OFF - Pang-araw";
+  }
+}
+
+async function toggleTorch(){
+  if(!video.srcObject){ alert("I-START CAMERA mo muna pre"); return; }
+  let track = video.srcObject.getVideoTracks()[0];
+  try{
+    torchOn = !torchOn;
+    await track.applyConstraints({ advanced: [{ torch: torchOn }] });
+    document.getElementById('status').innerText = torchOn ? "Flashlight: ON" : "Flashlight: OFF";
+  }catch(e){ alert("Walang flashlight tong phone mo pre"); }
+}
+
 function getKph(track, newX){
   let now = Date.now();
-  let dt = (now - track.lastTime) / 1000; // seconds
+  let dt = (now - track.lastTime) / 1000;
   if(dt <= 0) return track.kph;
   let pixelMove = Math.abs(newX - track.lastX);
-  let realWidth = parseFloat(document.getElementById('realWidth').value) || 15;
+  let realWidth = parseFloat(document.getElementById('realWidth').value) || 8;
   let metersPerPixel = realWidth / canvas.width;
   let meters = pixelMove * metersPerPixel;
   let mps = meters / dt;
   let kph = mps * 3.6;
-  // smoothing para hindi talon-talon
   return (track.kph * 0.7 + kph * 0.3);
 }
 
 async function detectLoop(){
   if(!model) return;
   let predictions = await model.detect(video);
-
   ctx.clearRect(0,0,canvas.width, canvas.height);
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
   // Guhit ng calibration line sa gitna
   ctx.strokeStyle = "yellow";
   ctx.setLineDash([5,5]);
+  ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(0, canvas.height/2);
   ctx.lineTo(canvas.width, canvas.height/2);
@@ -96,15 +132,14 @@ async function detectLoop(){
   ctx.setLineDash([]);
 
   predictions.forEach(pred => {
-    if(!['car','bus','truck','motorcycle','person'].includes(pred.class)) return;
-    if(pred.score < 0.5) return;
-
+    if(!['car','bus','truck','motorcycle'].includes(pred.class)) return;
+    // Binabaan ko 0.5 -> 0.35 para ma-detect kahit malabo sa gabi
+    if(pred.score < 0.35) return;
     let [x,y,w,h] = pred.bbox;
     let cx = x + w/2;
 
-    // Simple tracking: hanapin pinakamalapit na track
     let bestId = null;
-    let bestDist = 100;
+    let bestDist = 150;
     for(let id in tracks){
       let d = Math.abs(tracks[id].lastX - cx);
       if(d < bestDist){ bestDist = d; bestId = id; }
@@ -114,7 +149,6 @@ async function detectLoop(){
       tracks[bestId] = { lastX: cx, lastTime: Date.now(), kph: 0, label: pred.class };
     } else {
       let kph = getKph(tracks[bestId], cx);
-      // filter: wag sobrang taas, baka mali
       if(kph < 200) tracks[bestId].kph = kph;
       tracks[bestId].lastX = cx;
       tracks[bestId].lastTime = Date.now();
@@ -126,12 +160,17 @@ async function detectLoop(){
     ctx.strokeStyle = isOver ? "orange" : "#00ff88";
     ctx.lineWidth = 3;
     ctx.strokeRect(x, y, w, h);
-
     ctx.fillStyle = isOver ? "orange" : "#00ff88";
     ctx.fillRect(x, y-28, w, 28);
     ctx.fillStyle = "black";
     ctx.font = "bold 16px Arial";
     ctx.fillText(`${pred.class} ${kph} km/h`, x+5, y-8);
+
+    // Malaking speed sa taas
+    let big = document.getElementById('speedBig');
+    big.innerText = kph + " km/h - " + pred.class;
+    big.className = isOver ? "over" : "";
+    if(isOver) document.getElementById('status').innerText = "⚠️ OVER SPEEDING! " + kph + " km/h";
   });
 
   requestAnimationFrame(detectLoop);
